@@ -1,7 +1,7 @@
 # Plant_from_bug
 
-Pipeline for extracting plant barcodes (for 2 at a time) from insect Illumina
-metagenomes, collapsing unique hits, and identifying candidate host plants via
+Pipeline for extracting plant barcodes (for 1 to 3 at a time) from insect Illumina
+unassembled genomes, collapsing unique hits, and identifying candidate host plants via
 GenBank nt. Though initially intended for plant barcodes and insect genomes, 
 the pipeline works for barcodes and genomes from any group of organisms (see 
 Customization Tips section).
@@ -9,9 +9,10 @@ Customization Tips section).
 ## Repository Layout
 
 - `plant_barcodes/`: provide reference barcode FASTA files.
-  - files must match `MARKER1*.fasta` and `MARKER2*.fasta`
-  - e.g., for matK and rbcL files must match `matK*.fasta` and `rbcL*.fasta`
-- `plant_genes_Nov25/data/`: place insect metagenomes (`*_R1_R2.fastq.gz`)
+  - files must match `MARKER*.fasta`
+  - different markers can be stored together in one folder
+  - e.g., for matK and rbcL, files must match `matK*.fasta` and `rbcL*.fasta`
+- `plant_genes_Nov25/data/`: place insect raw reads (`*_R1_R2.fastq.gz`)
 - `run_pipeline.sh`: orchestrates the workflow from genomes to hits
 - `NCBI_search_run.sh`: allows for batch remote BLASTN submissions against the GenBank nt
    database for hit identification
@@ -45,22 +46,35 @@ export SLURM_MEM_PER_CPU=10G              # whatever per-core memory you need
 # export SLURM_PARTITION=general   # uncomment to target a partition
 
 # Analyses stay inside each dataset directory (e.g., plant_genes_Nov25/results)
-bash run_pipeline.sh plant_barcodes plant_genes_Nov25 matK rbcL
-# or (matK and rbcL are the default)
+# General call
+bash run_pipeline.sh BARCODE_DIR DATASET_DIR [MARKER1] [MARKER2] [MARKER3] [OUTPUT_DIR]
+
+# Example for three different markers
+bash run_pipeline.sh plant_barcodes plant_genes_Nov25 matK rbcL psbA-trnH
+# Two markers
+bash run_pipeline.sh plant_barcodes plant_genes_Nov25 matK psbA-trnH
+# One marker
+bash run_pipeline.sh plant_barcodes plant_genes_Nov25 rbcL
+# If none are specified, matK and rbcL are the default
 bash run_pipeline.sh plant_barcodes plant_genes_Nov25
 
-# For a different batch (e.g., December 2025 genomes)
+# For a different batch (e.g., December 2025 genomes), two markers
 bash run_pipeline.sh plant_barcodes plant_genes_Dec25 matK rbcL
 # or (matK and rbcL are the default)
 bash run_pipeline.sh plant_barcodes plant_genes_Dec25
 
-# For a different set of barcodes (e.g., ITS and psbA-trnH)
-bash run_pipeline.sh plant_barcodes plant_genes_Dec25 ITS psbA-trnH
+# You can create a custom output directory (default: results) within the same batch
+# For a custom output directory and one marker
+bash run_pipeline.sh plant_barcodes plant_genes_Nov25 matK "" "" results_upd
+# For a custom output directory and two markers
+bash run_pipeline.sh plant_barcodes plant_genes_Nov25 matK psbA-trnH "" results_upd
+# For a custom output directory and three markers
+bash run_pipeline.sh plant_barcodes plant_genes_Nov25 matK rbcL psbA-trnH results_upd
 ```
 
 Notes:
 
-- For reproducability, save a temp.txt file with the exported values to keep track of your settings.
+- For reproducibility, save a temp.txt file with the exported values to keep track of your settings.
 - Pass the dataset root (`plant_genes_Nov25`). The script looks for `data/`
   inside that directory; if you instead provide the `data/` path directly, it is
   detected automatically.
@@ -78,7 +92,7 @@ What happens:
 
 1. `*_R1_R2.fastq.gz` libraries are streamed into `results/fastas/*.fasta`
    through a Slurm array (10 concurrent conversions by default)
-2. All MARKER1 and MARKER2 barcode references are concatenated per gene (default matK and rbcL if no barcode names provided)
+2. All MARKER barcode references are concatenated per gene
 3. Each FASTA becomes its own `makeblastdb` target
 4. Slurm job arrays process the FASTA manifest ~10 samples at a time (tunable)
    and run `blastn` (default e-value `1e-3`) for matK/rbcL queries
@@ -151,5 +165,5 @@ the per-sample FASTA outputs if you want to BLAST every insect genome.
 - `GENOME_BATCH_SIZE`, `BLAST_THREADS`, and the `SLURM_*` environment variables
   let you shape how aggressively the BLAST stage submits work to your cluster.
 - Though initially intended for plant barcodes and insect genomes, the pipeline works for barcodes
-  and genomes from any group of organisms. The only adjustment needed is while using NCBI_search_run.sh,
+  and genomes from any group of organisms. The only adjustment needed is that, while using NCBI_search_run.sh,
   make sure to change Viridiplantae[ORGN] to a database that matches your barcode organisms.
