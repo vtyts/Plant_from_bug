@@ -1,10 +1,11 @@
 # Plant_from_bug
 
-Pipeline for extracting plant barcodes (for 1 to 3 at a time) from insect Illumina
-unassembled genomes, collapsing unique hits, and identifying candidate host plants via
-GenBank nt. Though initially intended for plant barcodes and insect genomes, 
-the pipeline works for barcodes and genomes from any group of organisms (see 
-Customization Tips section).
+Pipeline for extracting plant barcodes from unassembled insect Illumina sequencing reads,
+collapsing unique hits, and identifying candidate host plants via GenBank nt. The pipeline
+supports one to three barcode markers per run and uses Slurm job arrays to parallelize 
+analyses across sequencing libraries. Though initially intended for plant barcodes and insect
+genomes, the pipeline works for barcodes and genomes from any group of organisms
+(see Customization Tips section).
 
 ## Repository Layout
 
@@ -26,9 +27,16 @@ Customization Tips section).
 ## Dependencies
 
 - Python 3.8+
-- NCBI BLAST+ (`blastn`, `makeblastdb`)
+- NCBI BLAST+ (`blastn`, `makeblastdb`): hard-coded ncbi-blast/2.17.0+. Users on other clusters may need to edit this.
 - GNU coreutils (sed, cat, etc.; available on most Linux distros)
 - Slurm client utilities (`sbatch`, `squeue`; `sacct` is optional but used when present)
+
+## Recommended Data Preparation
+
+The pipeline expects one gzip-compressed FASTQ file per insect library, containing both forward and reverse Illumina reads.
+By default, files must be named <sample>_R1_R2.fastq.gz. If forward and reverse reads are stored separately, concatenate them
+before running the pipeline. The pipeline does not perform quality filtering, adapter trimming, or read assembly; these steps
+should be performed beforehand if needed.
 
 ## Running the Pipeline
 
@@ -78,14 +86,14 @@ Notes:
 - Pass the dataset root (`plant_genes_Nov25`). The script looks for `data/`
   inside that directory; if you instead provide the `data/` path directly, it is
   detected automatically.
-- Outputs land in `<dataset>/results` by default. Provide a third argument (e.g.
-  `analysis_run2`) to place them in `<dataset>/analysis_run2`. Absolute paths
-  are honored as-is.
+- Outputs land in `<dataset>/results` by default. Provide a sixth argument (e.g.
+  `analysis_run2`) to place them in `<dataset>/analysis_run2`. If fewer than three markers are specified, use empty arguments ("")
+  as placeholders for the unused markers. Absolute paths are honored as-is.
 - `run_pipeline.sh` submits Slurm job arrays for both the FASTQ conversion and BLAST stages; run it from a
   login/submit node with access to your shared filesystem.
 - `NCBI_search_run.sh` submits remote BLASTN searches against the GenBank nt database for hit identification. Results land in `<dataset>/results/nt`
 - BLASTN jobs can fail due to BLAST engine error: Database memory map file error, or due to connection
-  issues with GenBank. Failed runs are automatically rerun 2 times by default, with a lag of 5 minutes
+  issues with GenBank. Two total attempts are made by default, including the initial attempt, with a lag of 5 minutes
   before the next attempt. The lag time and number of attempts can be adjusted. 
 
 What happens:
@@ -94,15 +102,17 @@ What happens:
    through a Slurm array (10 concurrent conversions by default)
 2. All MARKER barcode references are concatenated per gene
 3. Each FASTA becomes its own `makeblastdb` target
-4. Slurm job arrays process the FASTA manifest ~10 samples at a time (tunable)
-   and run `blastn` (default e-value `1e-3`) for matK/rbcL queries
-5. BLAST results stay per-sample (no combined tables) and are deduplicated per gene using the subject ID (`sseqid`). When multiple hits share a subject, the longest alignment (then higher bitscore/lower e-value) is retained, yielding per-sample unique hit tables/FASTAs.
+4. Slurm job arrays process the FASTA manifest in batches ~10 samples at a time (tunable)
+   and run `blastn` (default e-value `1e-3`) for each selected marker. BLAST databases are generated
+   during the first marker search and reused for subsequent markers.
+6. BLAST results stay per-sample (no combined tables) and are deduplicated per gene using the subject ID (`sseqid`).
+   When multiple hits share a subject, the longest alignment (then higher bitscore/lower e-value) is retained, yielding per-sample unique hit tables/FASTAs.
 
 Key outputs (relative to each dataset directory):
 
 - logs (`run_pipeline_YMD_HM.log`, `NCBI_search_YMD_HM.log) `are automatically dated
-  and stored in the main repository folder
-- `results/blast/`: raw BLAST tables per sample (one file per insect genome)
+  and stored in the directory from which the scripts are launched.
+- results/blast/<gene>/: raw BLAST tables per sample (one TSV file per insect genome per marker).
 - `results/unique/by_sample/<gene>/*_{gene}_unique_hits.(fasta|tsv)`: per-insect unique hits with duplicates (same `sseqid`) removed by keeping the longest alignment,
   preserving which genome each barcode hit originated from. These are the primary
   inputs for downstream analyses (no repository-level combined unique files are produced).
@@ -110,8 +120,6 @@ Key outputs (relative to each dataset directory):
   automatically at the end of each run to save space—rerunning the pipeline regenerates them.
 - Slurm stdout/stderr for each BLAST task lands in
   `results/blast/<gene>/slurm-<job>_<task>.out`.
-- Slurm stdout/stderr for each FASTQ conversion task lands in
-  `results/fastas/slurm_fastq/slurm-<job>_<task>.out`
 - `results/nt/`: results of BLASTN against GenBank nt
 
 ### Slurm scheduling details
@@ -120,10 +128,10 @@ Key outputs (relative to each dataset directory):
   simultaneously. Set to `0` or a negative value to allow unlimited concurrency.
 - `GENOME_BATCH_SIZE` (default `10`) caps how many insect genomes run
   simultaneously. Set to `0` or a negative value to allow unlimited concurrency.
-- `BLAST_THREADS` (or `THREADS`) controls the per-task `blastn -num_threads`.
+- `BLAST_THREADS` controls the per-task `blastn -num_threads`.
   Ensure `GENOME_BATCH_SIZE * BLAST_THREADS` fits within your allocation.
-- `MAX_RETRIES` (deafult `2`) sets a number of attempts for failed runs
-- `RETRY_DELAY` (deafult `300`s) allocates a time lag between running the next attempt  
+- `MAX_RETRIES` (default `2`) sets a number of attempts for failed runs
+- `RETRY_DELAY` (default `300`s) allocates a time lag between running the next attempt  
 - Optional environment variables forwarded to `sbatch`:
   `SLURM_PARTITION`, `SLURM_TIME`, `SLURM_MEM_PER_CPU`,
   `SLURM_CPUS_PER_TASK`, `SLURM_QOS`, plus any extra flags via
@@ -145,15 +153,20 @@ export NCBI_API_KEY="XXXX"
 export TAX_FILTER="TAXON_OF_CHOICE[ORGN]"
 
 # The script allows for subsampling the specimens in the analysis folder based on the naming pattern
-# bash NCBI_search_run.sh PATTERN-FOR-SOME-PARTS GENE ANALYSIS_FOLDER
+# bash NCBI_search_run.sh SAMPLE_PREFIX GENE ANALYSIS_FOLDER
 # example:
 bash NCBI_search_run.sh 00- matK plant_genes_Nov25
+# to search all specimens
+bash NCBI_search_run.sh "" matK plant_genes_Nov25
 ```
 
 Outputs are tab-delimited tables enriched with taxonomy columns (`staxids`,
 `sscinames`, `sskingdoms`, `stitle`). Adjust `MAX_TARGET_SEQS` or `TAX_FILTER`
 (defaults to `Viridiplantae[ORGN]`) through environment variables if needed. Iterate over
 the per-sample FASTA outputs if you want to BLAST every insect genome.
+
+NCBI_search_run.sh currently assumes that the main pipeline outputs are stored in the default results/ directory. 
+If a custom output directory was used, the path in NCBI_search_run.sh must be adjusted accordingly.
 
 ## Customization Tips
 
