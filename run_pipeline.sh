@@ -22,8 +22,18 @@ module load ncbi-blast/2.17.0+
 PLANT_BARCODE_DIR=${1:-"plant_barcodes"}
 DATASET_ARG=${2:-"plant_genes_Nov25"}
 DATASET_ARG=${DATASET_ARG%/}
-MARKER1=${3:-"matK"}
-MARKER2=${4:-"rbcL"}
+MARKERS=()
+
+for marker in "${3:-}" "${4:-}" "${5:-}"; do
+    if [[ -n "$marker" ]]; then
+        MARKERS+=("$marker")
+    fi
+done
+
+# Default markers if none are specified
+if [[ ${#MARKERS[@]} -eq 0 ]]; then
+    MARKERS=("matK" "rbcL")
+fi
 
 THREADS=${THREADS:-32}
 EVALUE=${EVALUE:-1e-3}
@@ -80,11 +90,11 @@ else
     exit 1
 fi
 
-if [[ -n "${5:-}" ]]; then
-    if [[ "$5" = /* ]]; then
-        OUTPUT_DIR="$5"
+if [[ -n "${6:-}" ]]; then
+    if [[ "$6" = /* ]]; then
+        OUTPUT_DIR="$6"
     else
-        OUTPUT_DIR="$DATASET_ROOT/$5"
+        OUTPUT_DIR="$DATASET_ROOT/$6"
     fi
 else
     OUTPUT_DIR="$DATASET_ROOT/results"
@@ -111,8 +121,12 @@ fi
 
 echo "==> Dataset root: $DATASET_ROOT"
 echo "==> FASTQ source: $INSECT_FASTQ_DIR"
-echo "==> Marker 1: $MARKER1"
-echo "==> Marker 2: $MARKER2"
+echo "==> Number of markers: ${#MARKERS[@]}"
+echo "==> Selected markers: ${MARKERS[*]}"
+if [[ $(printf '%s\n' "${MARKERS[@]}" | sort -u | wc -l) -ne ${#MARKERS[@]} ]]; then
+    echo "ERROR: Duplicate markers specified." >&2
+    exit 1
+fi
 
 FASTAS_DIR="$OUTPUT_DIR/fastas"
 BLASTDB_DIR="$OUTPUT_DIR/blastdbs"
@@ -123,10 +137,12 @@ MANIFEST_DIR="$OUTPUT_DIR/manifests"
 mkdir -p \
     "$FASTAS_DIR" \
     "$BLASTDB_DIR" \
-    "$BLAST_DIR/$MARKER1" \
-    "$BLAST_DIR/$MARKER2" \
     "$UNIQUE_DIR" \
     "$MANIFEST_DIR"
+
+for gene in "${MARKERS[@]}"; do
+    mkdir -p "$BLAST_DIR/$gene"
+done
 
 FASTQ_MANIFEST="$MANIFEST_DIR/fastq_inputs.tsv"
 : >"$FASTQ_MANIFEST"
@@ -167,8 +183,9 @@ combine_barcodes() {
     echo "==> Combined ${gene} barcodes -> $target"
 }
 
-combine_barcodes "$MARKER1" "${MARKER1}*.fasta"
-combine_barcodes "$MARKER2" "${MARKER2}*.fasta"
+for gene in "${MARKERS[@]}"; do
+    combine_barcodes "$gene" "${gene}*.fasta"
+done
 
 wait_for_job() {
     local job_id=$1
@@ -370,8 +387,11 @@ if (( TOTAL_SAMPLES == 0 )); then
 fi
 echo "==> Prepared manifest for $TOTAL_SAMPLES FASTA libraries"
 
-submit_blast_array "$MARKER1" 0
-submit_blast_array "$MARKER2" 1
+SKIP_DB=0
+for gene in "${MARKERS[@]}"; do
+    submit_blast_array "$gene" "$SKIP_DB"
+    SKIP_DB=1
+done
 
 echo "==> Checking for failed BLAST searches"
 FAILED_FOUND=0
@@ -379,7 +399,7 @@ FAILED_FOUND=0
 sleep 10
 sync
 
-for gene in "$MARKER1" "$MARKER2"; do
+for gene in "${MARKERS[@]}"; do
     cat $BLAST_DIR/$gene/FAILED_BLASTS_*.tab >> "$BLAST_DIR/$gene/FAILED_BLASTS.tab" 2>/dev/null || true
     if [[ -s "$BLAST_DIR/$gene/FAILED_BLASTS.tab" ]]; then
         echo "The following BLAST searches failed:"
@@ -400,14 +420,16 @@ if (( FAILED_FOUND == 0 )); then
 fi
 
 echo "==> Deriving per-sample unique hits"
-derive_per_sample_unique_hits "$MARKER1"
-derive_per_sample_unique_hits "$MARKER2"
+for gene in "${MARKERS[@]}"; do
+    derive_per_sample_unique_hits "$gene"
+done
 
 echo "==> Cleaning up intermediate FASTA files and BLAST databases"
 rm -rf "$FASTAS_DIR" "$BLASTDB_DIR" "$MANIFEST_DIR"
 rm -f $OUTPUT_DIR/*.fasta
 
 echo "Pipeline complete!"
-echo "- Per-sample ${MARKER1} hits: $UNIQUE_DIR/by_sample/$MARKER1"
-echo "- Per-sample ${MARKER2} hits: $UNIQUE_DIR/by_sample/$MARKER2"
+for gene in "${MARKERS[@]}"; do
+    echo "- Per-sample ${gene} hits: $UNIQUE_DIR/by_sample/$gene"
+done
 echo "To identify plant taxa via GenBank nt, run NCBI_search_run.sh"
